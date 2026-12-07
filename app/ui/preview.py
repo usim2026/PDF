@@ -36,7 +36,7 @@ class PreviewWidget(QWidget):
         self._mode = mode
         self._drag_origin = None
         self._drag_current = None
-        if mode == "crop":
+        if mode in ("crop", "watermark"):
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif mode == "text":
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -103,13 +103,17 @@ class PreviewWidget(QWidget):
             painter.fillRect(crop, QColor(20, 120, 80, 36))
             painter.setPen(QPen(QColor("#14784f"), 1.4, Qt.PenStyle.DashLine))
             painter.drawRect(crop)
+        elif crop is not None and self._mode == "watermark":
+            painter.fillRect(crop, QColor(196, 56, 48, 40))
+            painter.setPen(QPen(QColor("#c43830"), 1.4, Qt.PenStyle.DashLine))
+            painter.drawRect(crop)
         painter.end()
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._page_rect is None:
             return
         point = event.position()
-        if self._mode == "crop":
+        if self._mode in ("crop", "watermark"):
             self._drag_origin = point
             self._drag_current = point
             self.update()
@@ -122,13 +126,13 @@ class PreviewWidget(QWidget):
                 self.spanActivated.emit(hit)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._mode != "crop" or self._drag_origin is None:
+        if self._mode not in ("crop", "watermark") or self._drag_origin is None:
             return
         self._drag_current = event.position()
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._mode != "crop" or self._drag_origin is None:
+        if self._mode not in ("crop", "watermark") or self._drag_origin is None:
             return
         self._drag_current = event.position()
         widget_rect = self._rect_from_drag()

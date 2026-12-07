@@ -46,6 +46,7 @@ from app.pdf.ops import PasswordRequired, PdfError, PdfSession, extract_pages, h
 from app.pdf.print_job import default_printer_name, list_printers, print_document
 from app.pdf.sample import make_sample_invoice
 from app.pdf.text_edit import list_spans, replace_span
+from app.pdf.watermark import parse_keywords
 from app.ui.impose_preview import ImposePreviewDialog
 from app.ui.invoice_table import InvoiceTableDialog
 from app.ui.preview import PreviewWidget, page_to_qimage
@@ -174,8 +175,9 @@ class MainWindow(QMainWindow):
         self.mode_browse = QRadioButton("浏览")
         self.mode_crop = QRadioButton("裁切")
         self.mode_text = QRadioButton("改字")
+        self.mode_watermark = QRadioButton("去水印")
         self.mode_browse.setChecked(True)
-        for index, button in enumerate((self.mode_browse, self.mode_crop, self.mode_text)):
+        for index, button in enumerate((self.mode_browse, self.mode_crop, self.mode_text, self.mode_watermark)):
             self.mode_group.addButton(button, index)
             mode_row.addWidget(button)
         self.mode_group.idClicked.connect(self._mode_changed)
@@ -207,6 +209,36 @@ class MainWindow(QMainWindow):
         crop_hint.setWordWrap(True)
         pages_layout.addWidget(crop_hint)
         layout.addWidget(pages_box)
+
+        watermark_box = QGroupBox("去水印")
+        watermark_layout = QVBoxLayout(watermark_box)
+        scope_row = QHBoxLayout()
+        scope_row.addWidget(QLabel("范围"))
+        self.watermark_scope = QComboBox()
+        self.watermark_scope.addItem("当前页", "current")
+        self.watermark_scope.addItem("选中的页", "selected")
+        self.watermark_scope.addItem("全部页面", "all")
+        scope_row.addWidget(self.watermark_scope, stretch=1)
+        watermark_layout.addLayout(scope_row)
+        self.watermark_keywords = QLineEdit()
+        self.watermark_keywords.setPlaceholderText("关键字，逗号分隔，如 机密,样本,DRAFT")
+        watermark_layout.addWidget(self.watermark_keywords)
+        self.apply_watermark_keywords = QPushButton("去掉匹配文字")
+        self.apply_watermark_keywords.clicked.connect(self._remove_watermark_keywords)
+        watermark_layout.addWidget(self.apply_watermark_keywords)
+        self.apply_watermark_auto = QPushButton("自动识别常见水印")
+        self.apply_watermark_auto.clicked.connect(self._remove_watermark_auto)
+        watermark_layout.addWidget(self.apply_watermark_auto)
+        self.apply_watermark_region = QPushButton("涂掉框选区域")
+        self.apply_watermark_region.setEnabled(False)
+        self.apply_watermark_region.clicked.connect(self._remove_watermark_region)
+        watermark_layout.addWidget(self.apply_watermark_region)
+        watermark_hint = QLabel(
+            "切到「去水印」后，在预览里框住图片或斜着的水印，再点涂掉。匹配文字会搜索并盖白。自动模式处理标注和大号浅色字样。"
+        )
+        watermark_hint.setWordWrap(True)
+        watermark_layout.addWidget(watermark_hint)
+        layout.addWidget(watermark_box)
 
         impose_box = QGroupBox("拼到 A4")
         form = QFormLayout(impose_box)
@@ -309,6 +341,11 @@ class MainWindow(QMainWindow):
         if scope_index >= 0:
             self.scope.setCurrentIndex(scope_index)
         self.copies.setValue(self._as_int(self.settings.value("copies", 1), 1))
+        self.watermark_keywords.setText(str(self.settings.value("watermark_keywords", "")))
+        scope = str(self.settings.value("watermark_scope", "current"))
+        scope_index = self.watermark_scope.findData(scope)
+        if scope_index >= 0:
+            self.watermark_scope.setCurrentIndex(scope_index)
 
     def _save_settings(self) -> None:
         self.settings.setValue("nup", self.nup_group.checkedId())
@@ -321,6 +358,8 @@ class MainWindow(QMainWindow):
         self.settings.setValue("copies", self.copies.value())
         self.settings.setValue("printer", self.printers.currentText())
         self.settings.setValue("last_dir", self.settings.value("last_dir", ""))
+        self.settings.setValue("watermark_keywords", self.watermark_keywords.text())
+        self.settings.setValue("watermark_scope", self.watermark_scope.currentData())
 
     def _refresh_printers(self) -> None:
         current = self.printers.currentText() or str(self.settings.value("printer", ""))
@@ -382,6 +421,7 @@ class MainWindow(QMainWindow):
         if event.key() == Qt.Key.Key_Escape:
             self.preview.clear_crop()
             self.apply_crop.setEnabled(False)
+            self.apply_watermark_region.setEnabled(False)
             return
         super().keyPressEvent(event)
 
@@ -827,6 +867,81 @@ class MainWindow(QMainWindow):
         self.apply_crop.setEnabled(False)
         self._reload_thumbs(self._page_index)
 
+    def _watermark_indices(self, *, region: bool) -> list[int]:
+        if region:
+            if self._page_index < 0:
+                raise PdfError("先打开一页 PDF")
+            return [self._page_index]
+        scope = str(self.watermark_scope.currentData())
+        if scope == "all":
+            doc = self.session.require()
+            return list(range(doc.page_count))
+        if scope == "selected":
+            rows = self._explicit_selection()
+            if not rows:
+                raise PdfError("先在左侧选中要去水印的页")
+            return rows
+        if self._page_index < 0:
+            raise PdfError("先打开一页 PDF")
+        return [self._page_index]
+
+    def _finish_watermark(self, count: int) -> None:
+        self.preview.clear_crop()
+        self.apply_watermark_region.setEnabled(False)
+        row = self._page_index if self._page_index >= 0 else 0
+        self._reload_thumbs(row)
+        self.statusBar().showMessage(f"已去掉 {count} 处水印痕迹")
+
+    def _remove_watermark_region(self) -> None:
+        rect = self.preview.crop_rect()
+        if rect is None or self._page_index < 0:
+            self._error("先切到去水印模式，在预览里框住要盖白的区域")
+            return
+        self._save_settings()
+        try:
+            if has_signature(self.session.require()) and not self._confirm_signature_edit():
+                return
+            count = self.session.remove_watermarks(
+                self._watermark_indices(region=True),
+                region=pymupdf.Rect(*rect),
+            )
+        except PdfError as exc:
+            self._error(str(exc))
+            return
+        self._finish_watermark(count)
+
+    def _remove_watermark_keywords(self) -> None:
+        keywords = parse_keywords(self.watermark_keywords.text())
+        if not keywords:
+            self._error("先输入要匹配的文字")
+            return
+        self._save_settings()
+        try:
+            if has_signature(self.session.require()) and not self._confirm_signature_edit():
+                return
+            count = self.session.remove_watermarks(
+                self._watermark_indices(region=False),
+                keywords=keywords,
+            )
+        except PdfError as exc:
+            self._error(str(exc))
+            return
+        self._finish_watermark(count)
+
+    def _remove_watermark_auto(self) -> None:
+        self._save_settings()
+        try:
+            if has_signature(self.session.require()) and not self._confirm_signature_edit():
+                return
+            count = self.session.remove_watermarks(
+                self._watermark_indices(region=False),
+                auto=True,
+            )
+        except PdfError as exc:
+            self._error(str(exc))
+            return
+        self._finish_watermark(count)
+
     def _preview_impose(self) -> None:
         try:
             result = self._build_impose()
@@ -1028,6 +1143,7 @@ class MainWindow(QMainWindow):
         self.span_edit.clear()
         self.font_note.setText("只替换点中的那一段，不会把后面的字往后推。")
         self.apply_crop.setEnabled(False)
+        self.apply_watermark_region.setEnabled(False)
         self._show_page(row, reset=True)
 
     def _pages_reordered(self, *_) -> None:
@@ -1052,10 +1168,14 @@ class MainWindow(QMainWindow):
             mode = "crop"
         elif self.mode_text.isChecked():
             mode = "text"
+        elif self.mode_watermark.isChecked():
+            mode = "watermark"
         else:
             mode = "browse"
         self.preview.set_mode(mode)
         self.no_text.setVisible(mode == "text" and self.session.doc is not None and not self._spans)
+        self.apply_crop.setEnabled(False)
+        self.apply_watermark_region.setEnabled(False)
 
     def _span_chosen(self, index: int) -> None:
         if index < 0 or index >= len(self._spans):
@@ -1064,7 +1184,9 @@ class MainWindow(QMainWindow):
         self.span_edit.setFocus()
 
     def _crop_drawn(self, rect) -> None:
-        self.apply_crop.setEnabled(rect is not None)
+        has_rect = rect is not None
+        self.apply_crop.setEnabled(has_rect and self.mode_crop.isChecked())
+        self.apply_watermark_region.setEnabled(has_rect and self.mode_watermark.isChecked())
 
     def _selected_or_current(self) -> list[int]:
         chosen = self._explicit_selection()

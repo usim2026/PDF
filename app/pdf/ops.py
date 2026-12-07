@@ -240,6 +240,35 @@ class PdfSession:
         reset_crop(self.require()[index])
         self.mark()
 
+    def remove_watermarks(
+        self,
+        indices: list[int],
+        *,
+        keywords: list[str] | None = None,
+        auto: bool = False,
+        region: pymupdf.Rect | None = None,
+    ) -> int:
+        from app.pdf.watermark import remove_watermarks as strip_watermarks
+
+        if not indices:
+            raise PdfError("先选择要去水印的页")
+        if region is not None and len(indices) != 1:
+            raise PdfError("框选去水印一次只能处理一页")
+        doc = self.require()
+        total = 0
+        for index in indices:
+            page_region = region if region is not None and index == indices[0] else None
+            total += strip_watermarks(
+                doc[index],
+                keywords=keywords,
+                auto=auto,
+                region=page_region,
+            )
+        if total < 1:
+            raise PdfError("这些页上没有找到可去掉的水印")
+        self.mark()
+        return total
+
     def merge(self, data: bytes, password: str = "") -> int:
         count = append_pdf(self.require(), data, password)
         self.mark()

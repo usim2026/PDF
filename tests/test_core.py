@@ -38,6 +38,7 @@ from app.pdf.sample import make_sample_invoice
 from app.ui.impose_preview import ImposePreviewDialog
 from app.ui.invoice_table import InvoiceTableDialog
 from app.pdf.text_edit import list_spans, replace_span
+from app.pdf.watermark import parse_keywords, redact_regions, remove_keyword_watermarks, suggest_watermark_regions
 from app.ui.main_window import MainWindow, output_directory, pdfs_in_folder
 
 
@@ -590,6 +591,44 @@ class PdfCoreTests(unittest.TestCase):
             self.assertEqual(dialog.table.item(0, 7).text(), "1000.00")
         finally:
             dialog.close()
+
+    def test_watermark_keyword_and_region(self):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_text((72, 72), "正文内容", fontsize=14, fontname="china-s")
+        page.insert_text((160, 300), "机密", fontsize=26, fontname="china-s", color=(0.7, 0.7, 0.7))
+        keywords = parse_keywords("机密,样本")
+        self.assertEqual(keywords, ["机密", "样本"])
+        regions = suggest_watermark_regions(page)
+        self.assertGreaterEqual(len(regions), 1)
+        removed = remove_keyword_watermarks(page, ["机密"])
+        self.assertGreaterEqual(removed, 1)
+        text = page.get_text()
+        self.assertIn("正文内容", text)
+        self.assertNotIn("机密", text)
+
+        doc2 = pymupdf.open()
+        page2 = doc2.new_page()
+        page2.insert_text((72, 72), "图片水印页", fontsize=14, fontname="china-s")
+        target = pymupdf.Rect(40, 40, 200, 120)
+        visual = target * page2.rotation_matrix
+        painted = redact_regions(page2, [visual])
+        self.assertEqual(painted, 1)
+        self.assertNotIn("图片水印", page2.get_text("text")[:80])
+        doc.close()
+        doc2.close()
+
+    def test_session_watermark_auto(self):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_text((200, 400), "样本", fontsize=30, fontname="china-s", color=(0.75, 0.75, 0.75))
+        session = PdfSession()
+        session.load_bytes(doc.tobytes(), None)
+        doc.close()
+        count = session.remove_watermarks([0], auto=True)
+        self.assertGreaterEqual(count, 1)
+        self.assertNotIn("样本", session.require()[0].get_text())
+        session.close()
 
     def _assert_a4(self, page: pymupdf.Page) -> None:
         self.assertAlmostEqual(page.rect.width, 595, delta=6)
