@@ -34,6 +34,8 @@ class ImageOrderList(QListWidget):
         self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.setDragDropMode(QListWidget.DragDropMode.InternalMove)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setDragDropOverwriteMode(False)
+        self.setDropIndicatorShown(True)
         self.setAcceptDrops(True)
 
     def dragEnterEvent(self, event) -> None:
@@ -54,7 +56,37 @@ class ImageOrderList(QListWidget):
             self._dialog.add_paths(paths)
             event.acceptProposedAction()
             return
+        if event.mimeData().hasFormat("application/x-qabstractitemmodeldatalist"):
+            self.move_rows(self._insert_row(event.position().toPoint()))
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            return
         super().dropEvent(event)
+
+    def move_rows(self, insert_at: int) -> None:
+        """Move the current selection to ``insert_at`` without replacing any row."""
+        rows = sorted(self.row(item) for item in self.selectedItems())
+        if not rows:
+            return
+        if rows == list(range(rows[0], rows[-1] + 1)) and rows[0] <= insert_at <= rows[-1] + 1:
+            return
+        items = [self.takeItem(row) for row in reversed(rows)]
+        items.reverse()
+        insert_at -= sum(1 for row in rows if row < insert_at)
+        insert_at = max(0, min(insert_at, self.count()))
+        for offset, item in enumerate(items):
+            self.insertItem(insert_at + offset, item)
+            item.setSelected(True)
+        self.setCurrentItem(items[0])
+
+    def _insert_row(self, pos) -> int:
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return self.count()
+        rect = self.visualRect(index)
+        if pos.y() > rect.center().y():
+            return index.row() + 1
+        return index.row()
 
 
 class ImageToPdfDialog(QDialog):
@@ -119,7 +151,6 @@ class ImageToPdfDialog(QDialog):
                 Qt.ItemFlag.ItemIsEnabled
                 | Qt.ItemFlag.ItemIsSelectable
                 | Qt.ItemFlag.ItemIsDragEnabled
-                | Qt.ItemFlag.ItemIsDropEnabled
             )
             self.images.addItem(item)
             existing.add(path)

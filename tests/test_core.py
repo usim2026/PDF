@@ -11,7 +11,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pymupdf
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QSplitter, QTreeView
 
 from app.pdf.images import images_in_folder, images_to_pdf
@@ -647,6 +648,39 @@ class PdfCoreTests(unittest.TestCase):
             self.assertEqual([Path(path).name for path in dialog.image_paths()], ["图2.png", "图10.png"])
             moved = dialog.images.takeItem(0)
             dialog.images.insertItem(1, moved)
+            self.assertEqual([Path(path).name for path in dialog.image_paths()], ["图10.png", "图2.png"])
+
+            dialog.images.clear()
+            dialog.add_paths([str(wide), str(tall), str(root / "图2.png")])
+            self.assertEqual(dialog.images.count(), 2)
+            dialog.images.resize(240, 400)
+            dialog.images.show()
+            QApplication.processEvents()
+            dialog.images.item(0).setSelected(True)
+            covered = dialog.images.visualItemRect(dialog.images.item(1))
+            event = QDropEvent(
+                covered.center(),
+                Qt.DropAction.MoveAction,
+                dialog.images.mimeData([dialog.images.item(0)]),
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            dialog.images.dropEvent(event)
+            self.assertEqual(dialog.images.count(), 2)
+            self.assertEqual(dialog.image_paths(), [str(wide), str(tall)])
+            dialog.images.clearSelection()
+            dialog.images.item(0).setSelected(True)
+            lower = covered.bottomLeft()
+            lower.setY(covered.bottom() - 1)
+            event = QDropEvent(
+                lower,
+                Qt.DropAction.MoveAction,
+                dialog.images.mimeData([dialog.images.item(0)]),
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            dialog.images.dropEvent(event)
+            self.assertEqual(dialog.images.count(), 2)
             self.assertEqual([Path(path).name for path in dialog.image_paths()], ["图10.png", "图2.png"])
             dialog.close()
 
