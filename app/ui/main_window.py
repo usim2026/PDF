@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.pdf.images import images_to_pdf
 from app.pdf.impose import ImposeSettings, impose
 from app.pdf.invoice_fields import dedupe_invoice_rows, extract_invoice_rows, select_new_invoices
 from app.pdf.ops import PasswordRequired, PdfError, PdfSession, extract_pages, has_signature, open_pdf
@@ -47,6 +48,7 @@ from app.pdf.print_job import default_printer_name, list_printers, print_documen
 from app.pdf.sample import make_sample_invoice
 from app.pdf.text_edit import list_spans, replace_span
 from app.pdf.watermark import parse_keywords
+from app.ui.images_dialog import ImageToPdfDialog
 from app.ui.impose_preview import ImposePreviewDialog
 from app.ui.invoice_table import InvoiceTableDialog
 from app.ui.preview import PreviewWidget, page_to_qimage
@@ -109,6 +111,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(bar)
         actions = [
             ("打开", self._open_file, QKeySequence.StandardKey.Open, "打开或追加 PDF。这里打开的不进入发票汇总"),
+            ("图片转 PDF", self._images_to_pdf, None, "导入图片，拖动排序后生成 PDF，一页一张"),
             ("发票打印", self._import_invoices, None, "导入要记账的发票。只有这里导入的才进入发票汇总，并检查重复"),
             ("清空", self._clear_documents, None, "清空当前打开的全部 PDF。有未保存的修改时会先询问"),
             ("另存为", self._save_as, QKeySequence.StandardKey.Save, None),
@@ -221,7 +224,7 @@ class MainWindow(QMainWindow):
         scope_row.addWidget(self.watermark_scope, stretch=1)
         watermark_layout.addLayout(scope_row)
         self.watermark_keywords = QLineEdit()
-        self.watermark_keywords.setPlaceholderText("关键字，逗号分隔，如 机密,样本,DRAFT")
+        self.watermark_keywords.setPlaceholderText("匹配斜向水印文字，如 仅限,此件,粤省事")
         watermark_layout.addWidget(self.watermark_keywords)
         self.apply_watermark_keywords = QPushButton("去掉匹配文字")
         self.apply_watermark_keywords.clicked.connect(self._remove_watermark_keywords)
@@ -234,7 +237,7 @@ class MainWindow(QMainWindow):
         self.apply_watermark_region.clicked.connect(self._remove_watermark_region)
         watermark_layout.addWidget(self.apply_watermark_region)
         watermark_hint = QLabel(
-            "切到「去水印」后，在预览里框住图片或斜着的水印，再点涂掉。匹配文字会搜索并盖白。自动模式处理标注和大号浅色字样。"
+            "粤省事这类斜向灰色字样，请用自动识别，或填「仅限、此件、粤省事」等再匹配。只处理斜向/大号水印行，不会盖白整块；图片水印请框选后涂白。"
         )
         watermark_hint.setWordWrap(True)
         watermark_layout.addWidget(watermark_hint)
@@ -429,6 +432,38 @@ class MainWindow(QMainWindow):
         paths = self._choose_pdfs("打开 PDF")
         if paths:
             self._open_paths(paths)
+
+    def _images_to_pdf(self) -> None:
+        start = str(self.settings.value("last_dir", ""))
+        dialog = ImageToPdfDialog(self, start)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        paths = dialog.image_paths()
+        if not paths:
+            return
+        self.settings.setValue("last_dir", str(Path(paths[0]).parent))
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "保存图片 PDF",
+            str(self._output_dir() / "图片.pdf"),
+            "PDF (*.pdf)",
+        )
+        if not target:
+            return
+        if not target.lower().endswith(".pdf"):
+            target += ".pdf"
+        try:
+            data = images_to_pdf(paths, layout=dialog.layout_mode())
+            Path(target).write_bytes(data)
+        except (PdfError, OSError) as exc:
+            self._error(str(exc))
+            return
+        if self.session.doc is None:
+            self.session.load_bytes(data, target)
+            self._after_load()
+            self.statusBar().showMessage(f"已生成 {len(paths)} 页，并打开 {Path(target).name}")
+            return
+        self.statusBar().showMessage(f"已生成 {Path(target).name}，共 {len(paths)} 页。当前打开的 PDF 没有被替换。")
 
     def _choose_pdfs(self, title: str) -> list[str]:
         """Multi-select PDFs, or import every PDF in the folder being viewed."""

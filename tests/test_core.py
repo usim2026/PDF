@@ -14,6 +14,7 @@ import pymupdf
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QSplitter, QTreeView
 
+from app.pdf.images import images_in_folder, images_to_pdf
 from app.pdf.impose import ImposeSettings, _slots, content_bounds, impose, ink_span_ratio, mm_to_pt
 from app.pdf.invoice_fields import (
     dedupe_invoice_rows,
@@ -35,6 +36,7 @@ from app.pdf.ops import (
 )
 from app.pdf.print_job import list_printers, print_document, print_to_pdf
 from app.pdf.sample import make_sample_invoice
+from app.ui.images_dialog import ImageToPdfDialog
 from app.ui.impose_preview import ImposePreviewDialog
 from app.ui.invoice_table import InvoiceTableDialog
 from app.pdf.text_edit import list_spans, replace_span
@@ -66,6 +68,27 @@ def _digital_invoice() -> pymupdf.Document:
     for left, top, value in lines:
         page.insert_text((left, top), value, fontsize=11, fontname="china-s")
     return doc
+
+
+def _solid_png(path: Path, width: int, height: int, color: tuple[int, int, int]) -> None:
+    pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height), 0)
+    pixmap.set_rect(pixmap.irect, color)
+    pixmap.save(str(path))
+
+
+def _channel_at_center(page: pymupdf.Page, channel: int) -> int:
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(0.25, 0.25), alpha=False, colorspace=pymupdf.csRGB)
+    x = pixmap.width // 2
+    y = pixmap.height // 2
+    return pixmap.pixel(x, y)[channel]
+
+
+def _center_red(page: pymupdf.Page) -> int:
+    return _channel_at_center(page, 0)
+
+
+def _center_blue(page: pymupdf.Page) -> int:
+    return _channel_at_center(page, 2)
 
 
 def _labeled_page(text: str) -> bytes:
@@ -592,6 +615,41 @@ class PdfCoreTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_images_become_pdf_in_list_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            wide = root / "图2.png"
+            tall = root / "图10.png"
+            _solid_png(wide, 120, 40, (220, 20, 20))
+            _solid_png(tall, 40, 120, (20, 20, 220))
+            (root / "说明.txt").write_bytes(b"no")
+            names = [Path(path).name for path in images_in_folder(folder)]
+            self.assertEqual(names, ["图2.png", "图10.png"])
+
+            data = images_to_pdf([str(wide), str(tall)], layout="a4")
+            doc = pymupdf.open(stream=data, filetype="pdf")
+            self.assertEqual(doc.page_count, 2)
+            self.assertGreater(doc[0].rect.width, doc[0].rect.height)
+            self.assertGreater(doc[1].rect.height, doc[1].rect.width)
+            self.assertGreater(_center_red(doc[0]), 150)
+            self.assertGreater(_center_blue(doc[1]), 150)
+            doc.close()
+
+            native = pymupdf.open(stream=images_to_pdf([str(wide)], layout="native"), filetype="pdf")
+            self.assertAlmostEqual(native[0].rect.width / native[0].rect.height, 120 / 40, places=2)
+            native.close()
+
+            with self.assertRaises(PdfError):
+                images_to_pdf([])
+
+            dialog = ImageToPdfDialog()
+            dialog.add_paths([str(tall), str(wide)])
+            self.assertEqual([Path(path).name for path in dialog.image_paths()], ["图2.png", "图10.png"])
+            moved = dialog.images.takeItem(0)
+            dialog.images.insertItem(1, moved)
+            self.assertEqual([Path(path).name for path in dialog.image_paths()], ["图10.png", "图2.png"])
+            dialog.close()
+
     def test_watermark_keyword_and_region(self):
         doc = pymupdf.open()
         page = doc.new_page()
@@ -617,6 +675,41 @@ class PdfCoreTests(unittest.TestCase):
         self.assertNotIn("图片水印", page2.get_text("text")[:80])
         doc.close()
         doc2.close()
+
+    def test_watermark_on_diagonal_document_copy(self):
+        path = Path(
+            "/Users/fred/.cursor/projects/Users-fred-dev-PDF/uploads/"
+            "98ef3f7f-c9a4-46e7-8a23-df065a2ae2b4/ceshi.pdf"
+        )
+        if not path.is_file():
+            self.skipTest("sample PDF missing")
+        from app.pdf.watermark import auto_remove_watermarks, remove_keyword_watermarks
+
+        source = pymupdf.open(str(path))
+        doc = pymupdf.open()
+        doc.insert_pdf(source)
+        source.close()
+        page = doc[0]
+        before = page.get_text()
+        self.assertIn("仅限邱云峰", before)
+        annotations, removed = auto_remove_watermarks(page)
+        self.assertGreaterEqual(removed, 50)
+        after = page.get_text()
+        self.assertNotIn("仅限邱云峰", after)
+        self.assertIn("556123110", after)
+        self.assertIn("邱云峰", after)
+        self.assertIn("广东省", after)
+
+        page2 = doc[1]
+        annotations2, removed2 = auto_remove_watermarks(page2)
+        self.assertGreaterEqual(removed2, 50)
+        text2 = page2.get_text()
+        self.assertNotIn("此件仅限", text2)
+        self.assertIn("梨树县", text2)
+        self.assertIn("220322198708105871", text2)
+        self.assertIn("03", text2)
+        self.assertIn("12", text2)
+        doc.close()
 
     def test_session_watermark_auto(self):
         doc = pymupdf.open()
